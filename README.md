@@ -741,3 +741,212 @@ Against my own gold list for the note (6 entities: person, hospital, city, two d
 ## Reproducing
 
 Run the notebook top to bottom on Kaggle with the inputs above attached (`spam.csv`, APTOS photos, `aptos_model.pt`; `splits.csv` from Week 6 if available, otherwise the mirror's `test.csv` is used and the notebook prints that). Internet is needed for the first EasyOCR run. Seeds: `random_state=42` for the spam split.
+
+
+
+# Project 2: Diabetic-Retinopathy Screening API (`aptos_model`)
+
+A FastAPI service that serves my **Week 6** image model (`aptos_model.pt`, ResNet-18 fine-tuned on APTOS 2019 fundus photos, *referable diabetic retinopathy*) together with my **Week 7** text evidence (PII masking, regex fields, urgent symptom terms). It was tested with 8 automated tests and a latency benchmark.
+
+> Decision support only; a qualified human decides.
+
+## 1. Files in this project
+
+| File | Purpose |
+|---|---|
+| `app.py` | The API: `/health`, `/predict`, `/analyze` (loads `aptos_model.pt` once at start-up) |
+| `test_api.py` | 8 automated tests (`pytest -q test_api.py`) |
+| `bench.py` | Latency benchmark and bad-input checks against a running server; writes `bench_results.txt` |
+| `aptos_model.pt` | Week 6 checkpoint: `state_dict`, `classes`, `backbone`, `img_size`, `grayscale` |
+| `sample.jpeg` | One test fundus photo used by the tests and the benchmark |
+| `bench_results.txt` | Saved output of `bench.py` (section 4) |
+| `README.md` | This file |
+
+The API key (if used) is set as an environment variable and is **never committed**.
+
+## 2. Model and settings (from Weeks 6 and 7)
+
+| Setting | Value |
+|---|---|
+| Model | ResNet-18 (ImageNet weights, fine-tuned), 224 x 224 colour input |
+| Classes (order) | `non_referable`, `referable_DR` |
+| Positive class (must not be missed) | `referable_DR` (DR grade 2 to 4) |
+| Operating threshold | $t = 0.464$ (chosen on the **validation** set: highest $t$ with recall $\ge 0.95$) |
+| Pre-processing | resize to 256 x 256 (bicubic, as in the Week 6 cache), resize to 224 x 224, ImageNet mean/std |
+| Max upload | 5 MB, JPEG or PNG only |
+| Max note length | 2,000 characters |
+
+**Decision rule.** An image is flagged when
+
+$$P(\text{referable\_DR}) \ge t = 0.464 \iff z_{\text{ref}} - z_{\text{non}} \ge \ln\frac{0.464}{0.536} = -0.144$$
+
+so the model refers a photo even when it is slightly more confident of "non-referable". This is intentional: a missed referable case costs more than a false alarm.
+
+**Week 6 test results at this threshold** (test split, 506 images, 367 referable):
+
+| Metric | Formula | Value |
+|---|---|---|
+| Sensitivity (recall) | $TP/(TP+FN)$ | $355/367 = 0.967$ |
+| Specificity | $TN/(TN+FP)$ | $107/139 = 0.770$ |
+| False-positive rate | $FP/(FP+TN)$ | $32/139 = 0.230$ |
+| PPV at test prevalence (0.725) | $TP/(TP+FP)$ | $355/387 = 0.917$ |
+
+**PPV depends on prevalence.** With sensitivity $Se = 0.967$ and false-positive rate $FPR = 0.230$:
+
+$$PPV = \frac{Se \cdot \pi}{Se \cdot \pi + FPR\,(1-\pi)}$$
+
+At a screening prevalence of $\pi = 0.10$ (illustration, not measured): $PPV = \dfrac{0.0967}{0.0967 + 0.207} = 0.32$. The test-set PPV of 0.917 is high only because the test set is 72.5 % referable, so most flagged photos are mostly false alarms in a low-prevalence clinic. Specificity of 0.770 is the price of the high sensitivity.
+
+## 3. How to run
+
+```bat
+:: Windows
+mkdir p2-api
+cd p2-api
+python -m venv .venv
+.venv\Scripts\activate
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install fastapi uvicorn python-multipart pillow pytest httpx numpy
+:: copy in: app.py, test_api.py, bench.py, aptos_model.pt, sample.jpeg
+
+uvicorn app:app --reload
+```
+
+Open `http://127.0.0.1:8000/docs` and use **Try it out**. (`/` redirects to `/docs`.)
+
+Optional: set `API_KEY` before starting (`set API_KEY=choose-a-long-secret`). Requests then need the header `X-API-Key`; without it the API returns 401. Optional spaCy entities: `pip install spacy` and `python -m spacy download en_core_web_sm`.
+
+### API usage
+
+| Endpoint | Input | Output |
+|---|---|---|
+| `GET /health` | none | status, `model_loaded`, classes, positive class, threshold, backbone, image size |
+| `POST /predict` | `file` (JPEG or PNG) | `label`, `probabilities`, `latency_ms`, `threshold`, `positive_flag` |
+| `POST /analyze` | `file` + `note` (text, up to 2,000 chars) | masked note, entities, regex fields, urgent terms, `decision` (REFER or ROUTINE), reasons, flags, disclaimer |
+
+```bat
+curl -X POST http://127.0.0.1:8000/predict ^
+     -F "file=@sample.jpeg;type=image/jpeg"
+
+curl -X POST http://127.0.0.1:8000/analyze ^
+     -F "file=@sample.jpeg;type=image/jpeg" ^
+     -F "note=Blurred vision and new floaters. Call 0300-1234567"
+
+curl -X POST http://127.0.0.1:8000/predict ^
+     -F "file=@app.py;type=text/plain"
+```
+
+Result of `/predict` on my `sample.jpeg`:
+
+```json
+{"label": "referable_DR",
+ "probabilities": {"non_referable": 0.0725, "referable_DR": 0.9275},
+ "threshold": 0.464, "positive_flag": true}
+```
+
+Since $0.9275 \ge 0.464$, the photo is flagged.
+
+**Decision logic of `/analyze`.** Let $I = [\,P(\text{referable\_DR}) \ge t\,]$ (image) and $U = [\,\text{urgent term found}\,]$ (note). Then
+
+$$\text{REFER} = I \lor U, \qquad \text{FLAG (disagreement)} = I \oplus U$$
+
+When the image and the note disagree, the record carries the flag `IMAGE/NOTE DISAGREE: send to a human reviewer`. The note is **masked first** (CNIC to `[CNIC]`, mobile to `[PHONE]`, e-mail to `[EMAIL]`, MRN to `[MRN]`), and only then are fields and urgent terms extracted, so no identifier can leak into the response.
+
+| Rejected input | Status | Message |
+|---|---|---|
+| Not JPEG or PNG (e.g. text, PDF) | 415 | Upload a JPEG or PNG image |
+| Larger than 5 MB | 413 | Image larger than 5 MB |
+| Bytes that are not an image | 400 | File is not a readable image |
+| No file, no note, or note over 2,000 characters | 422 | validation error / Note longer than 2,000 characters |
+| Wrong or missing API key (only if `API_KEY` is set) | 401 | Invalid or missing API key |
+
+## 4. Test results
+
+```
+pytest -q test_api.py
+........                                                  [100%]
+8 passed, 1 warning in 6.53s
+```
+
+The one warning is a deprecation notice from Starlette's test client about `httpx`; it does not affect the results.
+
+| # | Test | What it proves |
+|---|---|---|
+| 1 | `test_health` | server up, model loaded, classes, positive class, backbone, image size, threshold 0.464 |
+| 2 | `test_predict_schema_and_probabilities` | response fields; probabilities sum to 1 within 1e-3; label agrees with the threshold rule |
+| 3 | `test_parity_with_direct_model` | API probabilities equal direct model calls within 1e-3 (Week 4 idea) |
+| 4 | `test_rejects_wrong_type` | text file gives 415, no stack trace |
+| 5 | `test_rejects_too_large` | 5 MB + 1 byte gives 413 |
+| 6 | `test_rejects_corrupt_image` | non-image bytes give 400 |
+| 7 | `test_missing_file_is_422` | no file, no note, or a 2,001-character note give 422 |
+| 8 | `test_analyze_masks_pii` | no CNIC, phone or MRN digits anywhere in the JSON; decision REFER; urgent terms, HbA1c, age, DR grade, eye and date extracted |
+
+Test note used in test 8 and in the benchmark:
+
+> Patient Adeel Hussain, aged 52, MRN 4471823, HbA1c 9.4%, has had blurred vision and new floaters for 3 weeks. Seen at PIMS Islamabad on 12/11/2026, OD shows DR grade 3. CNIC 35202-1234567-1, family mobile 0300-1234567.
+
+Expected output: `[MRN]`, `[CNIC]` and `[PHONE]` in the masked note; urgent terms `blurred vision`, `floater`; fields `hba1c = 9.4`, `age = 52`, `dr_grade = 3`, `eye = OD`, `date = 12/11/2026`.
+
+## 5. Latency benchmark
+
+`python bench.py` against a running server (`uvicorn app:app`, 1 worker, no `--reload`), 50 timed requests after one warm-up. Full output is in `bench_results.txt`.
+
+**Hardware:** Intel Core i7-8650U @ 1.90 GHz (8 logical cores), 7.8 GB RAM, Windows 11, Python 3.15.2, CPU only, 1 uvicorn process.
+
+| Endpoint | p50 | p95 | max | mean | Throughput, 1 worker |
+|---|---|---|---|---|---|
+| `/predict` | 70 ms | 97 ms | 103 ms | 74 ms | 13.5 requests/s |
+| `/analyze` | 70 ms | 99 ms | 102 ms | 75 ms | 13.4 requests/s |
+
+The p95 is about 1.4 times the p50, so there is no heavy tail. `/analyze` costs almost nothing more than `/predict`: the model dominates, and the regex and masking work is negligible.
+
+**Little's law.** $L = \lambda W$. With one worker ($L = 1$) and $W = p50 = 0.070$ s:
+
+$$\lambda = \frac{1}{W} = \frac{1}{0.070\ \text{s}} = 14.3\ \text{requests/s}$$
+
+$$14.3 \times 86{,}400\ \text{s/day} \approx 1.23 \times 10^{6}\ \text{requests per day}$$
+
+This is an upper bound at 100 % utilisation. Real systems are kept well below it so that queues do not build up.
+
+**Bench checks, all 15 of 15 OK:** model loaded; classes, positive class, threshold and backbone match the Week 6 notebook; decision REFER; masked placeholders present; Week 7 fields found; no PII fragment in the JSON; 415, 413, 400, 422 and 422 returned for the five bad inputs.
+
+**Bad input tried beyond the pytest tests:** a text file (`app.py` sent as `text/plain`) to `/predict`. The API returned `415 {"detail": "Upload a JPEG or PNG image"}` and no server error.
+
+## 6. Limits and intended use
+
+- **Intended use:** triage, to help prioritise which patients an eye specialist sees first.
+- **Not for:** diagnosis, treatment decisions, use without clinician review, children, other cameras or populations not in APTOS 2019 (no external validation).
+- Trained on one public Kaggle dataset without patient ids; near-duplicates were grouped before splitting in Week 6.
+- Sensitivity 0.967 comes with specificity 0.770, so expect false alarms (see the PPV formula in section 2).
+- The urgent-term list is a keyword list, not a language model: it misses paraphrases and cannot read negation (for example "no blurred vision" would still match).
+- The uppercase abbreviation "OD" in a prescription ("metformin OD") would be read as the right eye. Use the extractor on screening notes, not prescriptions.
+
+## 7. Check your understanding
+
+**1. A client uploads a PDF to `/predict`. Which status code should it get, and why not 500?**
+It should get **415 Unsupported Media Type**. The mistake is the client's: it sent a file type the API does not accept. A 500 means "the server failed", which would hide that and would suggest a bug on my side. `4xx` codes tell the client what to fix, and the API returns a clean message without a stack trace (test 4).
+
+**2. Why is the model loaded in `lifespan` rather than inside the endpoint?**
+Loading the checkpoint, building ResNet-18 and copying the weights takes far longer than one inference, and doing it inside the endpoint would repeat it on every request, adding that cost to every latency and wasting memory for many copies. With `lifespan` the model is loaded **once** when the server starts, kept in `state`, and shared by all requests. It also makes start-up fail early if `aptos_model.pt` is missing, instead of failing on the first user request.
+
+**3. p50 = 40 ms and p95 = 400 ms. What does that tell you, and what would you check?**
+The typical request is fast, but 1 in 20 is **10 times slower**: a heavy tail, so the median hides the real user experience. I would check: whether the event loop is blocked by heavy work in an `async def` (queueing behind other requests); CPU contention or thermal throttling from other programs; garbage collection or memory pressure; cold-start or first-call effects; and whether the slow requests are the large images. I would re-run with more requests, look at the max and the slow samples individually, and run without `--reload`. My own run shows $p95/p50 = 97/70 = 1.4$, so there is no such tail.
+
+**4. 500,000 requests a day, peak 5 times the average, 25 requests per second per worker. How many workers?**
+
+$$\text{average} = \frac{500{,}000}{86{,}400} = 5.79\ \text{requests/s}$$
+
+$$\text{peak} = 5 \times 5.79 = 28.9\ \text{requests/s}$$
+
+$$\text{workers} = \frac{28.9}{25} = 1.16 \Rightarrow \mathbf{2\ workers}$$
+
+Two workers give 50 requests/s, which is a safe margin over the 28.9 requests/s peak. One worker would be overloaded at peak and queues would grow.
+
+**5. Why can model inference inside an `async def` endpoint slow down other requests?**
+An `async def` endpoint runs on the single **event loop** thread. Inference is heavy, CPU-bound work that never yields control (no `await`), so the loop is blocked for the whole 70 ms and no other request, not even `/health`, can be served meanwhile. They queue up and their latency grows. The fix used here is `run_in_threadpool(classify, img)`, which moves the model call to a worker thread and keeps the loop free to accept requests. Running more uvicorn workers adds capacity on top of that.
+
+**6. How many communication channels does a 4-person team have?**
+
+$$\frac{n(n-1)}{2} = \frac{4 \times 3}{2} = \mathbf{6}\ \text{channels}$$
+
+(One for a pair, three for a trio, six for four, ten for five.)
