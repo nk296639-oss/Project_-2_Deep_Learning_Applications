@@ -1,0 +1,52 @@
+=== Hardware ===
+CPU : Intel(R) Core(TM) i7-8650U CPU @ 1.90GHz  (8 logical cores)
+RAM : 7.8 GB
+OS  : Windows 11 | Python 3.15.2
+Server: 1 uvicorn process, 1 worker
+Image : sample.jpeg (32 KB)
+
+=== Checks against my notebooks ===
+Server settings vs my notebooks:
+  [OK] model loaded
+  [OK] classes ['non_referable', 'referable_DR'] (Week 6)  (server says ['non_referable', 'referable_DR'])
+  [OK] positive class is referable_DR
+  [OK] threshold 0.464 (Week 6 operating point)  (server says 0.464)
+  [OK] resnet18, 224 px, colour (grayscale False)
+  spaCy entities enabled: False (optional: pip install spacy, python -m spacy download en_core_web_sm)
+
+Your sample.jpeg: label=referable_DR  P(non_referable)=0.0725  P(referable_DR)=0.9275  flagged=True (threshold 0.464)
+
+Case record for the Week 7 note:
+  [OK] decision is REFER  (got REFER)
+  [OK] urgent terms blurred vision, floater
+  [OK] masked: [CNIC] [PHONE] [MRN]
+  [OK] fields: HbA1c 9.4, age 52, DR grade 3, OD, 12/11/2026
+  [OK] PII fragments found in the JSON: none
+
+=== Latency ===
+/predict  n=50  p50=70 ms  p95=97 ms  max=103 ms  mean=74 ms
+          Throughput with 1 worker ~ 13.5 requests/s
+/analyze  n=50  p50=70 ms  p95=99 ms  max=102 ms  mean=75 ms
+          Throughput with 1 worker ~ 13.4 requests/s
+
+=== Capacity (Little's law, L = lambda x W, L = 1 worker) ===
+  /predict: W = p50 = 70 ms -> 14.3 requests/s -> 1,232,004 requests/day for one worker (upper bound)
+  /analyze: W = p50 = 70 ms -> 14.3 requests/s -> 1,238,888 requests/day for one worker (upper bound)
+
+=== Bad inputs ===
+Bad-input checks (expected 415, 413, 400, 422, 422):
+  [OK] text file sent to /predict       -> 415  (Upload a JPEG or PNG image)
+  [OK] image of 5 MB + 1 byte           -> 413  (Image larger than 5 MB)
+  [OK] bytes that are not an image      -> 400  (File is not a readable image)
+  [OK] no file at all                   -> 422  ([{'type': 'missing', 'loc': ['body', 'file'], 'msg': 'Field )
+  [OK] 3,000-character note to /analyze -> 422  (Note longer than 2,000 characters)
+
+=== Paste into the README (section 4) ===
+| Hardware | CPU model | RAM | p50 | p95 | max | Throughput, 1 worker |
+|---|---|---|---|---|---|---|
+| Windows 11, 8 logical cores | Intel(R) Core(TM) i7-8650U CPU @ 1.90GHz | 7.8 GB | 70 ms | 97 ms | 103 ms | 13.5 requests/s |
+
+Little's law: 1 / 0.070 s = 14.3 requests/s x 86,400 s = about 1.23 million requests per day for one worker.
+Bad input I tried: a text file sent to /predict. The API returned 415 "Upload a JPEG or PNG image".
+
+15 of 15 checks OK. Everything matches my notebooks.
