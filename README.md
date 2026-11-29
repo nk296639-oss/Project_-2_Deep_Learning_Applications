@@ -211,7 +211,7 @@ Weakest class: glacier (recall 0.881), confused with mountain.
 
 - # Week 6: Referable Diabetic Retinopathy Screening with ResNet-18
 
-**Owner:** Muhammad Umar Khan  |  **Task:** binary classification of fundus photographs, *referable DR* (grade ≥ 2) vs *non-referable* (grade 0–1)  |  **Backbone:** ResNet-18 (ImageNet weights, transfer learning)
+**Owner:** najeeb ullah  |  **Task:** binary classification of fundus photographs, *referable DR* (grade ≥ 2) vs *non-referable* (grade 0–1)  |  **Backbone:** ResNet-18 (ImageNet weights, transfer learning)
 
 ---
 
@@ -778,7 +778,7 @@ The API key (if used) is set as an environment variable and is **never committed
 
 **Decision rule.** An image is flagged when
 
-$$P(\text{referable\_DR}) \ge t = 0.464 \iff z_{\text{ref}} - z_{\text{non}} \ge \ln\frac{0.464}{0.536} = -0.144$$
+$$P(\text{referable DR}) \ge t = 0.464 \iff z_{\text{ref}} - z_{\text{non}} \ge \ln\frac{0.464}{0.536} = -0.144$$
 
 so the model refers a photo even when it is slightly more confident of "non-referable". This is intentional: a missed referable case costs more than a false alarm.
 
@@ -793,7 +793,7 @@ so the model refers a photo even when it is slightly more confident of "non-refe
 
 **PPV depends on prevalence.** With sensitivity $Se = 0.967$ and false-positive rate $FPR = 0.230$:
 
-$$PPV = \frac{Se \cdot \pi}{Se \cdot \pi + FPR\,(1-\pi)}$$
+$$PPV = \frac{Se \cdot \pi}{Se \cdot \pi + FPR (1-\pi)}$$
 
 At a screening prevalence of $\pi = 0.10$ (illustration, not measured): $PPV = \dfrac{0.0967}{0.0967 + 0.207} = 0.32$. The test-set PPV of 0.917 is high only because the test set is 72.5 % referable, so most flagged photos are mostly false alarms in a low-prevalence clinic. Specificity of 0.770 is the price of the high sensitivity.
 
@@ -846,7 +846,7 @@ Result of `/predict` on my `sample.jpeg`:
 
 Since $0.9275 \ge 0.464$, the photo is flagged.
 
-**Decision logic of `/analyze`.** Let $I = [\,P(\text{referable\_DR}) \ge t\,]$ (image) and $U = [\,\text{urgent term found}\,]$ (note). Then
+**Decision logic of `/analyze`.** Let $I = [P(\text{referable DR}) \ge t]$ (image) and $U = [\text{urgent term found}]$ (note). Then
 
 $$\text{REFER} = I \lor U, \qquad \text{FLAG (disagreement)} = I \oplus U$$
 
