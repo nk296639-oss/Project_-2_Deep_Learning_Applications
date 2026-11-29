@@ -801,8 +801,8 @@ At a screening prevalence of $\pi = 0.10$ (illustration, not measured): $PPV = \
 
 ```bat
 :: Windows
-mkdir p2-api
-cd p2-api
+mkdir pro2-api
+cd pro2-api
 python -m venv .venv
 .venv\Scripts\activate
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
